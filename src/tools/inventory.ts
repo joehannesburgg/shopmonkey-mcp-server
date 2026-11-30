@@ -66,6 +66,9 @@ export const definitions: Tool[] = [
         categoryId: { type: 'string', description: 'Category ID' },
         brandId: { type: 'string', description: 'Brand ID' },
         taxable: { type: 'boolean', description: 'Whether the part is taxable (US)' },
+        taxableGST: { type: 'boolean', description: 'Charge GST on this part (Canada)' },
+        taxablePST: { type: 'boolean', description: 'Charge PST on this part (Canada)' },
+        taxableHST: { type: 'boolean', description: 'Charge HST on this part (Canada)' },
       },
       required: ['name'],
     },
@@ -91,6 +94,9 @@ export const definitions: Tool[] = [
         categoryId: { type: 'string' },
         brandId: { type: 'string' },
         taxable: { type: 'boolean' },
+        taxableGST: { type: 'boolean', description: 'Charge GST on this part (Canada)' },
+        taxablePST: { type: 'boolean', description: 'Charge PST on this part (Canada)' },
+        taxableHST: { type: 'boolean', description: 'Charge HST on this part (Canada)' },
         activityNote: { type: 'string', description: 'Reason for the change, recorded in the part history' },
       },
       required: ['id'],
@@ -125,7 +131,7 @@ export const definitions: Tool[] = [
 
 const SEARCH_CAP = 1000;
 
-const PART_FIELDS = ['name', 'number', 'sku', 'quantity', 'minCriticalQuantity', 'maxCriticalQuantity', 'binLocation', 'note', 'vendorId', 'categoryId', 'brandId', 'taxable'];
+const PART_FIELDS = ['name', 'number', 'sku', 'quantity', 'minCriticalQuantity', 'maxCriticalQuantity', 'binLocation', 'note', 'vendorId', 'categoryId', 'brandId', 'taxable', 'taxableGST', 'taxablePST', 'taxableHST'];
 
 /** Dollars (as the user speaks) to the integer cents Shopmonkey stores. */
 export function toCents(dollars: unknown): number | undefined {

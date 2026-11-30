@@ -78,6 +78,12 @@ describe('order line items', () => {
     assert.equal(r.rateCents, 15000);
   });
 
+  it('passes Canadian tax flags through on part lines', async () => {
+    mock([ok({ id: 'pt1' })]);
+    await estimates.handlers.add_part_to_service({ orderId: 'o1', serviceId: 's1', name: 'Pads', taxableGST: true, taxablePST: true });
+    assert.deepEqual(calls[0].body, { name: 'Pads', quantity: 1, taxableGST: true, taxablePST: true });
+  });
+
   it('add_part_to_service sends cents and defaults quantity to 1', async () => {
     mock([ok({ id: 'pt1' })]);
     await estimates.handlers.add_part_to_service({ orderId: 'o1', serviceId: 's1', name: 'Pads', retailPriceDollars: 89.95 });

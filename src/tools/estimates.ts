@@ -24,6 +24,9 @@ const laborSchema = {
     rateDollars: { type: 'number', description: 'Hourly rate in dollars. Omit to use the shop default rate.' },
     technicianId: { type: 'string', description: 'Technician (user) ID, optional' },
     note: { type: 'string' },
+    taxableGST: { type: 'boolean', description: 'Charge GST (Canada). Omit to use the shop default.' },
+    taxablePST: { type: 'boolean', description: 'Charge PST (Canada). Omit to use the shop default.' },
+    taxableHST: { type: 'boolean', description: 'Charge HST (Canada). Omit to use the shop default.' },
   },
   required: ['name', 'hours'],
 };
@@ -38,6 +41,9 @@ const partSchema = {
     wholesaleCostDollars: { type: 'number', description: 'Shop cost per unit, in dollars' },
     inventoryPartId: { type: 'string', description: 'Link to an inventory part (from search_parts) so stock is tracked' },
     note: { type: 'string' },
+    taxableGST: { type: 'boolean', description: 'Charge GST (Canada). Omit to use the shop default.' },
+    taxablePST: { type: 'boolean', description: 'Charge PST (Canada). Omit to use the shop default.' },
+    taxableHST: { type: 'boolean', description: 'Charge HST (Canada). Omit to use the shop default.' },
   },
   required: ['name'],
 };
@@ -112,6 +118,11 @@ function ok(payload: unknown, isError = false) {
   return { content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }], ...(isError ? { isError: true } : {}) };
 }
 
+const TAX_FLAGS = ['taxableGST', 'taxablePST', 'taxableHST'];
+function copyTaxFlags(src: Row, body: Row): void {
+  for (const k of TAX_FLAGS) if (typeof src[k] === 'boolean') body[k] = src[k];
+}
+
 function servicePath(orderId: string, serviceId: string): string {
   return `/order/${sanitizePathParam(orderId)}/service/${sanitizePathParam(serviceId)}`;
 }
@@ -123,6 +134,7 @@ async function addLabor(orderId: string, serviceId: string, l: Row): Promise<Row
   const body: Row = { name: String(l.name), hours };
   if (l.technicianId !== undefined) body.technicianId = String(l.technicianId);
   if (l.note !== undefined) body.note = String(l.note);
+  copyTaxFlags(l, body);
   const loc = getDefaultLocationId();
   if (loc) body.locationId = loc;
 
@@ -141,6 +153,7 @@ async function addPart(orderId: string, serviceId: string, p: Row): Promise<Row>
   if (!p.name) throw new Error('part line needs a name');
   const body: Row = { name: String(p.name), quantity: p.quantity !== undefined ? Number(p.quantity) : 1 };
   for (const k of ['partNumber', 'inventoryPartId', 'note']) if (p[k] !== undefined) body[k] = String(p[k]);
+  copyTaxFlags(p, body);
   const retail = toCents(p.retailPriceDollars);
   const wholesale = toCents(p.wholesaleCostDollars);
   if (retail !== undefined) body.retailCostCents = retail;
