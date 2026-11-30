@@ -18,6 +18,13 @@ A corrected endpoint is a PATCH if callers are unaffected and a MAJOR if it is
 not — v1.1.0 is a MINOR despite making `orderId` required on `list_services`,
 because the previous route returned 404 and no working call could break.
 
+## [Unreleased] — shop fork
+
+### Added
+- `create_inventory_part`, `update_inventory_part`, `adjust_inventory_quantity`, `delete_inventory_part` (soft delete). Prices are taken in dollars and sent as cents.
+- `add_labor_to_service`, `add_part_to_service`: add labor and part lines to a service on an order. A labor rate, when given, is applied with a follow-up update because the add-labor body has no rate field.
+- `create_estimate`: builds a full estimate in one call (order + canned and custom services + labor/part lines), stopping at the first failed step and reporting what was kept.
+
 ## [1.2.0] — 2026-10-01
 
 Reconciles this server with Shopmonkey's current documentation and with what
