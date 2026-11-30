@@ -51,7 +51,7 @@ const partSchema = {
 export const definitions: Tool[] = [
   {
     name: 'add_labor_to_service',
-    description: 'Add a labor line to a service on a work order or estimate. Hours as a number; rate in DOLLARS per hour (omit for the shop default).',
+    description: 'Add a labor line to a service on a work order or estimate. Hours as a number; rate in DOLLARS per hour (omit for the shop default). The order\'s customer is checked: tax exemptions are enforced and a customer-specific labor rate is kept.',
     inputSchema: {
       type: 'object' as const,
       properties: {
@@ -64,7 +64,7 @@ export const definitions: Tool[] = [
   },
   {
     name: 'add_part_to_service',
-    description: 'Add a part line to a service on a work order or estimate. Prices in DOLLARS per unit. Pass inventoryPartId to link a stocked part.',
+    description: 'Add a part line to a service on a work order or estimate. Prices in DOLLARS per unit. Pass inventoryPartId to link a stocked part. The order\'s customer is checked and their tax exemptions are enforced.',
     inputSchema: {
       type: 'object' as const,
       properties: {
@@ -80,6 +80,7 @@ export const definitions: Tool[] = [
     description:
       'Build a complete estimate in one call: creates the order for a customer and vehicle, then adds each service — either a canned service (cannedServiceId, copied with its labor/parts/fees) or a custom service with labor and part lines. ' +
       'Look up the customer, vehicle and canned services first, show the user the planned estimate and get a yes before calling this. ' +
+      'Reads the customer first and enforces their Shopmonkey overrides: GST/PST/HST exemptions are forced onto every added line, a customer-specific labor rate is kept instead of the shop rate, and a customer discount % is checked on the finished estimate (set if missing, and flagged if it cannot be confirmed). ' +
       'Returns the new order and a step-by-step log; if a step fails, the steps before it are kept and the log says what is missing.',
     inputSchema: {
       type: 'object' as const,
@@ -123,11 +124,64 @@ function copyTaxFlags(src: Row, body: Row): void {
   for (const k of TAX_FLAGS) if (typeof src[k] === 'boolean') body[k] = src[k];
 }
 
+/** Per-customer settings in Shopmonkey that must win over shop defaults. */
+type Overrides = {
+  customerId: string;
+  gstExempt: boolean;
+  pstExempt: boolean;
+  hstExempt: boolean;
+  discountPercent: number;
+  laborRateId?: string;
+  laborMatrixId?: string;
+  pricingMatrixId?: string;
+};
+
+async function customerOverrides(customerId: string): Promise<Overrides> {
+  const c = await shopmonkeyRequest<Row>('GET', `/customer/${sanitizePathParam(customerId)}`);
+  const str = (v: unknown) => (typeof v === 'string' && v ? v : undefined);
+  return {
+    customerId,
+    gstExempt: c.gstExempt === true,
+    pstExempt: c.pstExempt === true,
+    hstExempt: c.hstExempt === true,
+    discountPercent: typeof c.discountPercent === 'number' ? c.discountPercent : 0,
+    laborRateId: str(c.laborRateId),
+    laborMatrixId: str(c.laborMatrixId),
+    pricingMatrixId: str(c.pricingMatrixId),
+  };
+}
+
+async function overridesForOrder(orderId: string): Promise<Overrides | undefined> {
+  const order = await shopmonkeyRequest<Row>('GET', `/order/${sanitizePathParam(orderId)}`);
+  return order.customerId ? customerOverrides(String(order.customerId)) : undefined;
+}
+
+/** A customer's tax exemption always beats whatever the line asked for. */
+function applyExemptions(body: Row, o?: Overrides): string[] {
+  const forced: string[] = [];
+  if (!o) return forced;
+  if (o.gstExempt) { body.taxableGST = false; forced.push('GST exempt'); }
+  if (o.pstExempt) { body.taxablePST = false; forced.push('PST exempt'); }
+  if (o.hstExempt) { body.taxableHST = false; forced.push('HST exempt'); }
+  return forced;
+}
+
+function overrideSummary(o: Overrides): Row {
+  return {
+    gstExempt: o.gstExempt,
+    pstExempt: o.pstExempt,
+    hstExempt: o.hstExempt,
+    discountPercent: o.discountPercent,
+    customLaborRate: Boolean(o.laborRateId || o.laborMatrixId),
+    customPricingMatrix: Boolean(o.pricingMatrixId),
+  };
+}
+
 function servicePath(orderId: string, serviceId: string): string {
   return `/order/${sanitizePathParam(orderId)}/service/${sanitizePathParam(serviceId)}`;
 }
 
-async function addLabor(orderId: string, serviceId: string, l: Row): Promise<Row> {
+async function addLabor(orderId: string, serviceId: string, l: Row, o?: Overrides): Promise<Row> {
   if (!l.name) throw new Error('labor line needs a name');
   const hours = Number(l.hours);
   if (!Number.isFinite(hours) || hours < 0) throw new Error(`labor "${String(l.name)}" needs a valid number of hours`);
@@ -135,25 +189,32 @@ async function addLabor(orderId: string, serviceId: string, l: Row): Promise<Row
   if (l.technicianId !== undefined) body.technicianId = String(l.technicianId);
   if (l.note !== undefined) body.note = String(l.note);
   copyTaxFlags(l, body);
+  const exemptions = applyExemptions(body, o);
   const loc = getDefaultLocationId();
   if (loc) body.locationId = loc;
 
   const created = await shopmonkeyRequest<Row>('POST', `${servicePath(orderId, serviceId)}/labor`, body);
+  const extra: Row = exemptions.length ? { customerExemptionsApplied: exemptions } : {};
+  // A customer with their own labor rate or matrix keeps it: the shop rate is not forced on them.
+  if (o && (o.laborRateId || o.laborMatrixId) && l.rateDollars !== undefined) {
+    return { labor: created, ...extra, rateNotApplied: 'customer has their own labor rate in Shopmonkey, which was kept' };
+  }
   const rateCents = toCents(l.rateDollars);
-  if (rateCents === undefined) return { labor: created };
+  if (rateCents === undefined) return { labor: created, ...extra };
 
   // The add-labor body has no rate field; the rate is set with a follow-up update.
   const laborId = findNewLineId(created, 'labors', String(l.name));
-  if (!laborId) return { labor: created, rateNotApplied: 'could not find the new labor line id to set its rate' };
+  if (!laborId) return { labor: created, ...extra, rateNotApplied: 'could not find the new labor line id to set its rate' };
   const updated = await shopmonkeyRequest<Row>('PUT', `${servicePath(orderId, serviceId)}/labor/${sanitizePathParam(laborId)}`, { rateCents });
-  return { labor: updated, rateCents };
+  return { labor: updated, rateCents, ...extra };
 }
 
-async function addPart(orderId: string, serviceId: string, p: Row): Promise<Row> {
+async function addPart(orderId: string, serviceId: string, p: Row, o?: Overrides): Promise<Row> {
   if (!p.name) throw new Error('part line needs a name');
   const body: Row = { name: String(p.name), quantity: p.quantity !== undefined ? Number(p.quantity) : 1 };
   for (const k of ['partNumber', 'inventoryPartId', 'note']) if (p[k] !== undefined) body[k] = String(p[k]);
   copyTaxFlags(p, body);
+  const exemptions = applyExemptions(body, o);
   const retail = toCents(p.retailPriceDollars);
   const wholesale = toCents(p.wholesaleCostDollars);
   if (retail !== undefined) body.retailCostCents = retail;
@@ -161,7 +222,7 @@ async function addPart(orderId: string, serviceId: string, p: Row): Promise<Row>
   const loc = getDefaultLocationId();
   if (loc) body.locationId = loc;
   const created = await shopmonkeyRequest<Row>('POST', `${servicePath(orderId, serviceId)}/part`, body);
-  return { part: created };
+  return { part: created, ...(exemptions.length ? { customerExemptionsApplied: exemptions } : {}) };
 }
 
 /**
@@ -206,14 +267,16 @@ async function addService(orderId: string, svc: Row): Promise<{ serviceId?: stri
 export const handlers: ToolHandlerMap = {
   async add_labor_to_service(args) {
     if (!args.orderId || !args.serviceId) return err('orderId and serviceId are required');
-    const result = await addLabor(String(args.orderId), String(args.serviceId), args);
-    return ok({ added: true, ...result });
+    const o = await overridesForOrder(String(args.orderId));
+    const result = await addLabor(String(args.orderId), String(args.serviceId), args, o);
+    return ok({ added: true, customerOverrides: o ? overrideSummary(o) : undefined, ...result });
   },
 
   async add_part_to_service(args) {
     if (!args.orderId || !args.serviceId) return err('orderId and serviceId are required');
-    const result = await addPart(String(args.orderId), String(args.serviceId), args);
-    return ok({ added: true, ...result });
+    const o = await overridesForOrder(String(args.orderId));
+    const result = await addPart(String(args.orderId), String(args.serviceId), args, o);
+    return ok({ added: true, customerOverrides: o ? overrideSummary(o) : undefined, ...result });
   },
 
   async create_estimate(args) {
@@ -223,6 +286,8 @@ export const handlers: ToolHandlerMap = {
     for (const [i, s] of services.entries()) {
       if (!s.cannedServiceId && !s.name) return err(`service #${i + 1} needs a cannedServiceId or a name`);
     }
+
+    const overrides = await customerOverrides(String(args.customerId));
 
     const orderBody: Row = { customerId: String(args.customerId), vehicleId: String(args.vehicleId) };
     for (const k of ['name', 'complaint', 'recommendation']) if (args[k] !== undefined) orderBody[k] = String(args[k]);
@@ -246,10 +311,10 @@ export const handlers: ToolHandlerMap = {
           await shopmonkeyRequest('PUT', servicePath(orderId, serviceId), { note: String(s.note) });
         }
         for (const l of (Array.isArray(s.labor) ? s.labor : []) as Row[]) {
-          (entry.labor as unknown[]).push(await addLabor(orderId, serviceId, l));
+          (entry.labor as unknown[]).push(await addLabor(orderId, serviceId, l, overrides));
         }
         for (const p of (Array.isArray(s.parts) ? s.parts : []) as Row[]) {
-          (entry.parts as unknown[]).push(await addPart(orderId, serviceId, p));
+          (entry.parts as unknown[]).push(await addPart(orderId, serviceId, p, overrides));
         }
         log.push(entry);
       } catch (e) {
@@ -265,17 +330,45 @@ export const handlers: ToolHandlerMap = {
       finalOrder = await shopmonkeyRequest<Row>('GET', `/order/${sanitizePathParam(orderId)}`);
     } catch { /* keep the create response */ }
 
+    // Customer discount: make sure the estimate carries it; if not, set it and verify.
+    let discount: Row | undefined;
+    if (overrides.discountPercent > 0) {
+      const has = (x: Row) => Number(x.discountPercent ?? x.appliedDiscountPercent ?? 0) === overrides.discountPercent;
+      if (has(finalOrder as Row)) {
+        discount = { customerDiscountPercent: overrides.discountPercent, applied: true, how: 'already on the estimate' };
+      } else {
+        try {
+          await shopmonkeyRequest('PUT', `/order/${sanitizePathParam(orderId)}`, { discountPercent: overrides.discountPercent });
+          finalOrder = await shopmonkeyRequest<Row>('GET', `/order/${sanitizePathParam(orderId)}`);
+          discount = { customerDiscountPercent: overrides.discountPercent, applied: has(finalOrder as Row), how: 'set after building' };
+        } catch (e) {
+          discount = { customerDiscountPercent: overrides.discountPercent, applied: false, error: e instanceof Error ? e.message : String(e) };
+        }
+      }
+    }
+
+    const discountProblem = discount !== undefined && discount.applied !== true;
+    const exempt = overrides.gstExempt || overrides.pstExempt || overrides.hstExempt;
+    const usedCanned = services.some((x) => x.cannedServiceId);
     const f = finalOrder as Row;
     return ok({
       created: true,
-      complete: !failed,
+      complete: !failed && !discountProblem,
       orderId,
       number: f.number ?? order.number,
       status: f.status ?? order.status,
       totalDollars: typeof f.totalCostCents === 'number' ? f.totalCostCents / 100 : undefined,
+      customerOverrides: overrideSummary(overrides),
+      discount,
       steps: log,
+      warning: discountProblem
+        ? `Customer has a ${overrides.discountPercent}% discount that could not be confirmed on this estimate — apply it in Shopmonkey before sending.`
+        : undefined,
+      taxCheck: exempt && usedCanned
+        ? 'Customer is tax-exempt and canned services were copied with their own tax settings. Check those lines in Shopmonkey show the exemption.'
+        : undefined,
       note: failed ? 'Stopped at the failed step. Earlier services were kept on the estimate; fix the problem and add the rest with add_service_to_order.' : undefined,
       order: finalOrder,
-    }, failed);
+    }, failed || discountProblem);
   },
 };

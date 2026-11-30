@@ -68,33 +68,34 @@ describe('inventory writes', () => {
 
 describe('order line items', () => {
   it('add_labor_to_service sets the rate with a follow-up update', async () => {
-    mock([ok({ id: 'l1', name: 'Brake labor', hours: 1.5 }), ok({ id: 'l1', rateCents: 15000 })]);
+    mock([ok({ id: 'o1', customerId: 'c1' }), ok({ id: 'c1' }), ok({ id: 'l1', name: 'Brake labor', hours: 1.5 }), ok({ id: 'l1', rateCents: 15000 })]);
     const r = parse(await estimates.handlers.add_labor_to_service({ orderId: 'o1', serviceId: 's1', name: 'Brake labor', hours: 1.5, rateDollars: 150 }));
-    assert.equal(calls[0].path, '/order/o1/service/s1/labor');
-    assert.deepEqual(calls[0].body, { name: 'Brake labor', hours: 1.5 });
-    assert.equal(calls[1].method, 'PUT');
-    assert.equal(calls[1].path, '/order/o1/service/s1/labor/l1');
-    assert.deepEqual(calls[1].body, { rateCents: 15000 });
+    assert.equal(calls[2].path, '/order/o1/service/s1/labor');
+    assert.deepEqual(calls[2].body, { name: 'Brake labor', hours: 1.5 });
+    assert.equal(calls[3].method, 'PUT');
+    assert.equal(calls[3].path, '/order/o1/service/s1/labor/l1');
+    assert.deepEqual(calls[3].body, { rateCents: 15000 });
     assert.equal(r.rateCents, 15000);
   });
 
   it('passes Canadian tax flags through on part lines', async () => {
-    mock([ok({ id: 'pt1' })]);
+    mock([ok({ id: 'o1', customerId: 'c1' }), ok({ id: 'c1' }), ok({ id: 'pt1' })]);
     await estimates.handlers.add_part_to_service({ orderId: 'o1', serviceId: 's1', name: 'Pads', taxableGST: true, taxablePST: true });
-    assert.deepEqual(calls[0].body, { name: 'Pads', quantity: 1, taxableGST: true, taxablePST: true });
+    assert.deepEqual(calls[2].body, { name: 'Pads', quantity: 1, taxableGST: true, taxablePST: true });
   });
 
   it('add_part_to_service sends cents and defaults quantity to 1', async () => {
-    mock([ok({ id: 'pt1' })]);
+    mock([ok({ id: 'o1', customerId: 'c1' }), ok({ id: 'c1' }), ok({ id: 'pt1' })]);
     await estimates.handlers.add_part_to_service({ orderId: 'o1', serviceId: 's1', name: 'Pads', retailPriceDollars: 89.95 });
-    assert.equal(calls[0].path, '/order/o1/service/s1/part');
-    assert.deepEqual(calls[0].body, { name: 'Pads', quantity: 1, retailCostCents: 8995 });
+    assert.equal(calls[2].path, '/order/o1/service/s1/part');
+    assert.deepEqual(calls[2].body, { name: 'Pads', quantity: 1, retailCostCents: 8995 });
   });
 });
 
 describe('create_estimate', () => {
   it('creates the order, adds a canned and a custom service with lines, then reads it back', async () => {
     mock([
+      ok({ id: 'c1' }),                                  // GET customer
       ok({ id: 'o1', number: 1001 }),                    // POST /order
       ok([]),                                            // GET services (before canned)
       ok([{ id: 'x' }]),                                 // POST service (canned)
@@ -120,11 +121,12 @@ describe('create_estimate', () => {
     assert.equal(out.complete, true);
     assert.equal(out.orderId, 'o1');
     assert.equal(out.totalDollars, 450);
-    assert.deepEqual(calls[0], { method: 'POST', path: '/order', body: { customerId: 'c1', vehicleId: 'v1', name: 'Brakes + diag' } });
-    assert.deepEqual(calls[2].body, [{ fromCannedServiceId: 'cs1' }]);
-    assert.deepEqual(calls[5].body, [{ name: 'Diagnose noise' }]);
-    assert.equal(calls[7].path, '/order/o1/service/s2/labor');
-    assert.equal(calls[8].path, '/order/o1/service/s2/part');
+    assert.equal(calls[0].path, '/customer/c1');
+    assert.deepEqual(calls[1], { method: 'POST', path: '/order', body: { customerId: 'c1', vehicleId: 'v1', name: 'Brakes + diag' } });
+    assert.deepEqual(calls[3].body, [{ fromCannedServiceId: 'cs1' }]);
+    assert.deepEqual(calls[6].body, [{ name: 'Diagnose noise' }]);
+    assert.equal(calls[8].path, '/order/o1/service/s2/labor');
+    assert.equal(calls[9].path, '/order/o1/service/s2/part');
     assert.equal(out.steps[1].serviceId, 's2');
   });
 
@@ -137,6 +139,7 @@ describe('create_estimate', () => {
 
   it('stops at a failed step and reports it, keeping the order', async () => {
     mock([
+      ok({ id: 'c1' }),
       ok({ id: 'o1' }),
       ok([]),
       ok([]),
@@ -149,5 +152,72 @@ describe('create_estimate', () => {
     assert.equal(out.created, true);
     assert.equal(out.complete, false);
     assert.match(out.steps[0].error, /could not be found/);
+  });
+});
+
+describe('customer overrides', () => {
+  it('PST-exempt customer: PST is forced off on added lines even if asked for', async () => {
+    mock([ok({ id: 'o1', customerId: 'c1' }), ok({ id: 'c1', pstExempt: true }), ok({ id: 'pt1' })]);
+    const r = parse(await estimates.handlers.add_part_to_service({ orderId: 'o1', serviceId: 's1', name: 'Pads', taxablePST: true, taxableGST: true }));
+    assert.deepEqual(calls[2].body, { name: 'Pads', quantity: 1, taxableGST: true, taxablePST: false });
+    assert.deepEqual(r.customerExemptionsApplied, ['PST exempt']);
+  });
+
+  it('customer with their own labor rate keeps it: the shop rate is not pushed', async () => {
+    mock([ok({ id: 'o1', customerId: 'c1' }), ok({ id: 'c1', laborRateId: 'fleet' }), ok({ id: 'l1', name: 'Brakes' })]);
+    const r = parse(await estimates.handlers.add_labor_to_service({ orderId: 'o1', serviceId: 's1', name: 'Brakes', hours: 2, rateDollars: 180 }));
+    assert.equal(calls.length, 3, 'no rate update was sent');
+    assert.match(r.rateNotApplied, /own labor rate/);
+  });
+
+  it('customer discount already on the estimate is reported as applied', async () => {
+    mock([
+      ok({ id: 'c1', discountPercent: 10 }),
+      ok({ id: 'o1' }),
+      ok([]), ok([]), ok([{ id: 's1' }]),
+      ok({ id: 'o1', discountPercent: 10 }),
+    ]);
+    const out = parse(await estimates.handlers.create_estimate({ customerId: 'c1', vehicleId: 'v1', services: [{ cannedServiceId: 'cs1' }] }));
+    assert.equal(out.complete, true);
+    assert.equal(out.discount.applied, true);
+    assert.equal(calls.filter((c) => c.method === 'PUT').length, 0);
+  });
+
+  it('missing customer discount is set on the estimate and verified', async () => {
+    mock([
+      ok({ id: 'c1', discountPercent: 10 }),
+      ok({ id: 'o1' }),
+      ok([]), ok([]), ok([{ id: 's1' }]),
+      ok({ id: 'o1', discountPercent: 0 }),   // read back: not applied
+      ok({}),                                  // PUT discount
+      ok({ id: 'o1', discountPercent: 10 }),  // read back: applied
+    ]);
+    const out = parse(await estimates.handlers.create_estimate({ customerId: 'c1', vehicleId: 'v1', services: [{ cannedServiceId: 'cs1' }] }));
+    const put = calls.find((c) => c.method === 'PUT');
+    assert.deepEqual(put?.body, { discountPercent: 10 });
+    assert.equal(out.discount.applied, true);
+    assert.equal(out.complete, true);
+  });
+
+  it('discount that will not stick is flagged as an error with a warning', async () => {
+    mock([
+      ok({ id: 'c1', discountPercent: 10 }),
+      ok({ id: 'o1' }),
+      ok([]), ok([]), ok([{ id: 's1' }]),
+      ok({ id: 'o1', discountPercent: 0 }),
+      ok({}),
+      ok({ id: 'o1', discountPercent: 0 }),
+    ]);
+    const r = await estimates.handlers.create_estimate({ customerId: 'c1', vehicleId: 'v1', services: [{ cannedServiceId: 'cs1' }] });
+    const out = parse(r);
+    assert.ok(r.isError);
+    assert.equal(out.complete, false);
+    assert.match(out.warning, /10% discount/);
+  });
+
+  it('tax-exempt customer with a canned service gets a reminder to check those lines', async () => {
+    mock([ok({ id: 'c1', gstExempt: true }), ok({ id: 'o1' }), ok([]), ok([]), ok([{ id: 's1' }]), ok({ id: 'o1' })]);
+    const out = parse(await estimates.handlers.create_estimate({ customerId: 'c1', vehicleId: 'v1', services: [{ cannedServiceId: 'cs1' }] }));
+    assert.match(out.taxCheck, /tax-exempt/);
   });
 });
