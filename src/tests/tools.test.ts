@@ -13,12 +13,13 @@ import * as workflow from '../tools/workflow.js';
 import * as webhooks from '../tools/webhooks.js';
 import * as reports from '../tools/reports.js';
 import * as labels from '../tools/labels.js';
+import * as estimates from '../tools/estimates.js';
 
 const toolModules = [
   { name: 'orders', mod: orders, expectedTools: 5 },         // -1 delete_order (C3), +1 update_service
   { name: 'customers', mod: customers, expectedTools: 6 },   // -1 list_customers + 3 search tools (C4)
   { name: 'vehicles', mod: vehicles, expectedTools: 7 },     // -1 list_vehicles + 4 new tools
-  { name: 'inventory', mod: inventory, expectedTools: 4 },
+  { name: 'inventory', mod: inventory, expectedTools: 8 },   // +4 create/update/adjust/delete
   { name: 'appointments', mod: appointments, expectedTools: 4 },
   { name: 'payments', mod: payments, expectedTools: 3 },
   { name: 'labor', mod: labor, expectedTools: 5 },     // +1 assign_technician
@@ -27,12 +28,13 @@ const toolModules = [
   { name: 'webhooks', mod: webhooks, expectedTools: 5 },
   { name: 'reports', mod: reports, expectedTools: 3 },
   { name: 'labels', mod: labels, expectedTools: 3 },
+  { name: 'estimates', mod: estimates, expectedTools: 3 },  // add_labor/add_part/create_estimate
 ];
 
 describe('Tool registration', () => {
-  it('has 70 total tool definitions', () => {
+  it('has 77 total tool definitions', () => {
     const total = toolModules.reduce((sum, m) => sum + m.mod.definitions.length, 0);
-    assert.equal(total, 70);
+    assert.equal(total, 77);
   });
 
   for (const { name, mod, expectedTools } of toolModules) {
