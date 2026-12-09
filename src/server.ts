@@ -21,6 +21,7 @@ import * as webhooks from './tools/webhooks.js';
 import * as reports from './tools/reports.js';
 import * as labels from './tools/labels.js';
 import * as estimates from './tools/estimates.js';
+import * as onboarding from './tools/onboarding.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -40,6 +41,7 @@ const toolModules = [
   reports,
   labels,
   estimates,
+  onboarding,
 ];
 
 const allDefinitions = toolModules.flatMap(m => m.definitions);
