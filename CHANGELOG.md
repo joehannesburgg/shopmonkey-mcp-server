@@ -21,10 +21,15 @@ because the previous route returned 404 and no working call could break.
 ## [Unreleased] — shop fork
 
 ### Added
+- `add_new_customer`: duplicate check by phone/email, then creates the customer (with phone and email) and their vehicle, linked as owner.
 - `create_inventory_part`, `update_inventory_part`, `adjust_inventory_quantity`, `delete_inventory_part` (soft delete). Prices are taken in dollars and sent as cents.
 - `add_labor_to_service`, `add_part_to_service`: add labor and part lines to a service on an order. A labor rate, when given, is applied with a follow-up update because the add-labor body has no rate field.
 - `create_estimate`: builds a full estimate in one call (order + canned and custom services + labor/part lines), stopping at the first failed step and reporting what was kept.
 
+
+### Fixed
+- `create_customer` sent fields Shopmonkey does not use (`address`, `zip`) and no `customerType` (required). It now sends `address1`/`postalCode`/`customerType` and can save a phone number and email.
+- `create_vehicle` omitted `size` (required). It now defaults to LightDuty, accepts plate province/country, normalizes plate/VIN/colour, and confirms the owner link.
 ## [1.2.0] — 2026-10-01
 
 Reconciles this server with Shopmonkey's current documentation and with what
