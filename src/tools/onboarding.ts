@@ -14,7 +14,7 @@ export const definitions: Tool[] = [
     description:
       'Intake for a new customer: checks Shopmonkey for an existing customer with the same phone or email, and only if none is found creates the customer (with phone and email) and, if vehicle details are given, their vehicle linked to them. ' +
       'If possible matches are found, nothing is created and the matches are returned: show them to the user and ask whether it is one of them. Call again with allowDuplicate: true only if the user confirms it is a different person. ' +
-      'Shopmonkey cannot look a vehicle up from a licence plate, so ask for year/make/model or the VIN along with the plate.',
+      'For the vehicle, collect the licence plate (and province), year, make and model. Do not ask for a VIN: the shop looks it up from the plate later and adds it in Shopmonkey. Include a VIN only if the user offers one.',
     inputSchema: {
       type: 'object' as const,
       properties: {
@@ -26,7 +26,7 @@ export const definitions: Tool[] = [
         note: { type: 'string', description: 'Internal note on the customer' },
         vehicle: {
           type: 'object',
-          description: 'Optional vehicle to add for this customer',
+          description: 'Optional vehicle to add for this customer: plate + province + year/make/model. VIN optional.',
           properties: {
             year: { type: 'number' },
             make: { type: 'string' },
@@ -67,7 +67,7 @@ export const handlers: ToolHandlerMap = {
 
     const vehicle = args.vehicle && typeof args.vehicle === 'object' ? (args.vehicle as Row) : undefined;
     if (vehicle && !vehicle.vin && !(vehicle.make && vehicle.model)) {
-      return err('vehicle needs a VIN, or at least make and model (Shopmonkey cannot decode a licence plate)');
+      return err('vehicle needs at least a make and model (plus year and plate). A plate alone is not enough because Shopmonkey cannot decode a licence plate.');
     }
 
     // 1) Duplicate check by phone and email.

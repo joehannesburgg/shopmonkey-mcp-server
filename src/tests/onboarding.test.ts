@@ -91,6 +91,17 @@ describe('add_new_customer', () => {
     assert.equal(out.vehicle.ownerLinked, true);
   });
 
+  it('saves a plate + year/make/model vehicle with no VIN', async () => {
+    mock([ok({ id: 'c1' }), ok({ id: 'v1' }), ok([]), ok({ id: 'v1' })]);
+    const r = await onboarding.handlers.add_new_customer({ firstName: 'A', lastName: 'B', allowDuplicate: true, vehicle: { year: 2017, make: 'Toyota', model: 'RAV4', licensePlate: 'ab123c', licensePlateState: 'BC' } });
+    assert.ok(!r.isError, r.content[0].text);
+    const veh = calls.find((c) => c.method === 'POST' && c.path === '/vehicle')!.body as Record<string, unknown>;
+    assert.equal(veh.vin, undefined);
+    assert.equal(veh.licensePlate, 'AB123C');
+    assert.equal(veh.licensePlateState, 'BC');
+    assert.equal(veh.year, 2017);
+  });
+
   it('allowDuplicate skips the check', async () => {
     mock([ok({ id: 'c2' })]);
     const out = parse(await onboarding.handlers.add_new_customer({ firstName: 'Sam', lastName: 'Lee', phone: '6045551234', allowDuplicate: true }));
