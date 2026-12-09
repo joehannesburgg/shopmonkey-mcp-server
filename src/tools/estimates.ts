@@ -16,11 +16,41 @@ import { toCents } from './inventory.js';
 
 type Row = Record<string, unknown>;
 
+/**
+ * Shop labor rule for researched / book times:
+ *   minimum 1.0h, round UP to the next 0.5h, then add overhead by tier.
+ * Ranges the shop gave: 1-2h +0.4, 2-3h +0.8, 3-4h +1.0, 4-5h +1.5, 6-8h +2.0, 9-11h +3.0.
+ * Gaps between those ranges (5.5h, 8.5h) take the lower tier; over 11h takes +3.0 and is flagged.
+ */
+export const OVERHEAD_TIERS: Array<{ upTo: number; add: number }> = [
+  { upTo: 2, add: 0.4 },
+  { upTo: 3, add: 0.8 },
+  { upTo: 4, add: 1.0 },
+  { upTo: 5.5, add: 1.5 },
+  { upTo: 8.5, add: 2.0 },
+  { upTo: Infinity, add: 3.0 },
+];
+
+export function shopLaborHours(bookHours: number): { bookHours: number; rounded: number; overhead: number; billedHours: number; note?: string } {
+  if (!Number.isFinite(bookHours) || bookHours < 0) throw new Error(`book hours must be a positive number (got ${String(bookHours)})`);
+  const rounded = Math.max(1, Math.ceil(bookHours * 2 - 1e-9) / 2);
+  const tier = OVERHEAD_TIERS.find((t) => rounded <= t.upTo)!;
+  const billedHours = Math.round((rounded + tier.add) * 10) / 10;
+  return {
+    bookHours,
+    rounded,
+    overhead: tier.add,
+    billedHours,
+    note: rounded > 11 ? 'Over 11h: +3.0h applied; confirm with the shop.' : undefined,
+  };
+}
+
 const laborSchema = {
   type: 'object' as const,
   properties: {
     name: { type: 'string', description: 'Labor description, e.g. "Replace front pads and rotors"' },
-    hours: { type: 'number', description: 'Billed hours' },
+    hours: { type: 'number', description: 'Billed hours, used exactly as given (e.g. copied from a past invoice). Give this OR bookHours.' },
+    bookHours: { type: 'number', description: 'Researched / labor-guide time. The shop rule is applied: min 1h, round up to 0.5h, plus overhead. Give this OR hours.' },
     rateDollars: { type: 'number', description: 'Hourly rate in dollars. Omit to use the shop default rate.' },
     technicianId: { type: 'string', description: 'Technician (user) ID, optional' },
     note: { type: 'string' },
@@ -28,7 +58,7 @@ const laborSchema = {
     taxablePST: { type: 'boolean', description: 'Charge PST (Canada). Omit to use the shop default.' },
     taxableHST: { type: 'boolean', description: 'Charge HST (Canada). Omit to use the shop default.' },
   },
-  required: ['name', 'hours'],
+  required: ['name'],
 };
 
 const partSchema = {
@@ -59,7 +89,7 @@ export const definitions: Tool[] = [
         serviceId: { type: 'string', description: 'Service ID on that order (from list_services)' },
         ...laborSchema.properties,
       },
-      required: ['orderId', 'serviceId', 'name', 'hours'],
+      required: ['orderId', 'serviceId', 'name'],
     },
   },
   {
@@ -107,6 +137,52 @@ export const definitions: Tool[] = [
         },
       },
       required: ['customerId', 'vehicleId', 'services'],
+    },
+  },
+  {
+    name: 'calculate_labor_hours',
+    description: 'Apply the shop labor rule to a researched or labor-guide time: minimum 1h, round up to the next 0.5h, then add overhead (1-2h +0.4, 2-3h +0.8, 3-4h +1, 4-5h +1.5, 6-8h +2, 9-11h +3). Use it to show the billed hours before building an estimate. Times copied from past invoices are used as-is, without this rule.',
+    inputSchema: {
+      type: 'object' as const,
+      properties: { bookHours: { type: 'number', description: 'Researched / book labor time in hours' } },
+      required: ['bookHours'],
+    },
+  },
+  {
+    name: 'update_part_on_service',
+    description: 'Change a part line already on an estimate or work order (e.g. after copying a canned oil change, set the part name to the exact oil spec and the quantity to the capacity). Prices in DOLLARS. Get the line ids from list_services.',
+    inputSchema: {
+      type: 'object' as const,
+      properties: {
+        orderId: { type: 'string' },
+        serviceId: { type: 'string' },
+        partId: { type: 'string', description: 'The part line id (from list_services)' },
+        name: { type: 'string', description: 'New part name, e.g. "0W-20 Full Synthetic Motor Oil (dexos1 Gen 3)"' },
+        quantity: { type: 'number', description: 'New quantity, e.g. oil capacity in litres' },
+        partNumber: { type: 'string' },
+        retailPriceDollars: { type: 'number', description: 'Price per unit to the customer' },
+        wholesaleCostDollars: { type: 'number', description: 'Shop cost per unit' },
+        note: { type: 'string' },
+      },
+      required: ['orderId', 'serviceId', 'partId'],
+    },
+  },
+  {
+    name: 'update_labor_on_service',
+    description: 'Change a labor line already on an estimate or work order: name, hours (exact) or bookHours (shop rule applied), rate in DOLLARS, note. Get the line ids from list_services.',
+    inputSchema: {
+      type: 'object' as const,
+      properties: {
+        orderId: { type: 'string' },
+        serviceId: { type: 'string' },
+        laborId: { type: 'string', description: 'The labor line id (from list_services)' },
+        name: { type: 'string' },
+        hours: { type: 'number', description: 'Billed hours, exactly' },
+        bookHours: { type: 'number', description: 'Researched time; shop rule applied' },
+        rateDollars: { type: 'number' },
+        note: { type: 'string' },
+      },
+      required: ['orderId', 'serviceId', 'laborId'],
     },
   },
 ];
@@ -183,8 +259,15 @@ function servicePath(orderId: string, serviceId: string): string {
 
 async function addLabor(orderId: string, serviceId: string, l: Row, o?: Overrides): Promise<Row> {
   if (!l.name) throw new Error('labor line needs a name');
-  const hours = Number(l.hours);
-  if (!Number.isFinite(hours) || hours < 0) throw new Error(`labor "${String(l.name)}" needs a valid number of hours`);
+  let rule: ReturnType<typeof shopLaborHours> | undefined;
+  let hours: number;
+  if (l.bookHours !== undefined) {
+    rule = shopLaborHours(Number(l.bookHours));
+    hours = rule.billedHours;
+  } else {
+    hours = Number(l.hours);
+    if (!Number.isFinite(hours) || hours < 0) throw new Error(`labor "${String(l.name)}" needs hours or bookHours`);
+  }
   const body: Row = { name: String(l.name), hours };
   if (l.technicianId !== undefined) body.technicianId = String(l.technicianId);
   if (l.note !== undefined) body.note = String(l.note);
@@ -195,6 +278,7 @@ async function addLabor(orderId: string, serviceId: string, l: Row, o?: Override
 
   const created = await shopmonkeyRequest<Row>('POST', `${servicePath(orderId, serviceId)}/labor`, body);
   const extra: Row = exemptions.length ? { customerExemptionsApplied: exemptions } : {};
+  if (rule) extra.laborRule = rule;
   // A customer with their own labor rate or matrix keeps it: the shop rate is not forced on them.
   if (o && (o.laborRateId || o.laborMatrixId) && l.rateDollars !== undefined) {
     return { labor: created, ...extra, rateNotApplied: 'customer has their own labor rate in Shopmonkey, which was kept' };
@@ -370,5 +454,55 @@ export const handlers: ToolHandlerMap = {
       note: failed ? 'Stopped at the failed step. Earlier services were kept on the estimate; fix the problem and add the rest with add_service_to_order.' : undefined,
       order: finalOrder,
     }, failed || discountProblem);
+  },
+
+  async calculate_labor_hours(args) {
+    if (args.bookHours === undefined) return err('bookHours is required');
+    try {
+      return ok(shopLaborHours(Number(args.bookHours)));
+    } catch (e) {
+      return err(e instanceof Error ? e.message : String(e));
+    }
+  },
+
+  async update_part_on_service(args) {
+    if (!args.orderId || !args.serviceId || !args.partId) return err('orderId, serviceId and partId are required');
+    const body: Row = {};
+    if (args.name !== undefined) body.name = String(args.name);
+    if (args.quantity !== undefined) {
+      const q = Number(args.quantity);
+      if (!Number.isFinite(q) || q <= 0) return err('quantity must be a positive number');
+      body.quantity = q;
+    }
+    if (args.partNumber !== undefined) body.partNumber = String(args.partNumber);
+    if (args.note !== undefined) body.note = String(args.note);
+    const retail = toCents(args.retailPriceDollars);
+    const wholesale = toCents(args.wholesaleCostDollars);
+    if (retail !== undefined) body.retailCostCents = retail;
+    if (wholesale !== undefined) body.wholesaleCostCents = wholesale;
+    if (Object.keys(body).length === 0) return err('nothing to change');
+    const data = await shopmonkeyRequest<Row>('PUT', `${servicePath(String(args.orderId), String(args.serviceId))}/part/${sanitizePathParam(String(args.partId))}`, body);
+    return ok({ updated: true, sent: body, result: data });
+  },
+
+  async update_labor_on_service(args) {
+    if (!args.orderId || !args.serviceId || !args.laborId) return err('orderId, serviceId and laborId are required');
+    const body: Row = {};
+    let rule: ReturnType<typeof shopLaborHours> | undefined;
+    if (args.name !== undefined) body.name = String(args.name);
+    if (args.bookHours !== undefined) {
+      try { rule = shopLaborHours(Number(args.bookHours)); } catch (e) { return err(e instanceof Error ? e.message : String(e)); }
+      body.hours = rule.billedHours;
+    } else if (args.hours !== undefined) {
+      const h = Number(args.hours);
+      if (!Number.isFinite(h) || h < 0) return err('hours must be a number');
+      body.hours = h;
+    }
+    const rate = toCents(args.rateDollars);
+    if (rate !== undefined) body.rateCents = rate;
+    if (args.note !== undefined) body.note = String(args.note);
+    if (Object.keys(body).length === 0) return err('nothing to change');
+    const data = await shopmonkeyRequest<Row>('PUT', `${servicePath(String(args.orderId), String(args.serviceId))}/labor/${sanitizePathParam(String(args.laborId))}`, body);
+    return ok({ updated: true, sent: body, laborRule: rule, result: data });
   },
 };

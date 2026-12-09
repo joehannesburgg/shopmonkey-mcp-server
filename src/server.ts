@@ -22,6 +22,7 @@ import * as reports from './tools/reports.js';
 import * as labels from './tools/labels.js';
 import * as estimates from './tools/estimates.js';
 import * as onboarding from './tools/onboarding.js';
+import * as history from './tools/history.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -42,6 +43,7 @@ const toolModules = [
   labels,
   estimates,
   onboarding,
+  history,
 ];
 
 const allDefinitions = toolModules.flatMap(m => m.definitions);

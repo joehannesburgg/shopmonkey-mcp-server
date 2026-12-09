@@ -15,6 +15,7 @@ import * as reports from '../tools/reports.js';
 import * as labels from '../tools/labels.js';
 import * as estimates from '../tools/estimates.js';
 import * as onboarding from '../tools/onboarding.js';
+import * as history from '../tools/history.js';
 
 const toolModules = [
   { name: 'orders', mod: orders, expectedTools: 5 },         // -1 delete_order (C3), +1 update_service
@@ -29,14 +30,15 @@ const toolModules = [
   { name: 'webhooks', mod: webhooks, expectedTools: 5 },
   { name: 'reports', mod: reports, expectedTools: 3 },
   { name: 'labels', mod: labels, expectedTools: 3 },
-  { name: 'estimates', mod: estimates, expectedTools: 3 },  // add_labor/add_part/create_estimate
+  { name: 'estimates', mod: estimates, expectedTools: 6 },  // + calculate_labor_hours, update_part/labor_on_service
   { name: 'onboarding', mod: onboarding, expectedTools: 1 }, // add_new_customer
+  { name: 'history', mod: history, expectedTools: 2 },       // find_past_jobs, job_history_status
 ];
 
 describe('Tool registration', () => {
-  it('has 78 total tool definitions', () => {
+  it('has 83 total tool definitions', () => {
     const total = toolModules.reduce((sum, m) => sum + m.mod.definitions.length, 0);
-    assert.equal(total, 78);
+    assert.equal(total, 83);
   });
 
   for (const { name, mod, expectedTools } of toolModules) {
