@@ -12,6 +12,8 @@ knowledge base as the Claude connector, and runs Claude on the shop's own Anthro
 | `APP_USERS` | `sam:Long-Pass-1,tj:Other-Long-Pass:admin` | Advisor accounts, comma-separated `username:password[:admin]`. Admins manage the knowledge base. |
 | `SESSION_SECRET` | 40+ random characters | Signs sign-in cookies. Without it everyone is signed out on each redeploy. |
 | `ANTHROPIC_MODEL` | `claude-sonnet-5-6` (default) | Optional model override. |
+| `ADVISOR` | `off` | Turns off second opinions. On by default: on hard jobs the estimator and technician pricing may ask a stronger model once per message (Anthropic's advisor tool, beta). Billed to the same key at that model's rates; each use is logged as `advisor {...}`. If the API refuses it, the request runs without it and it stays off for an hour. |
+| `ADVISOR_MODEL` | `claude-opus-5-6` (default) | Who gives the second opinion. Must be at least as capable as `ANTHROPIC_MODEL`. |
 
 ## Security notes
 - Every `/api` route except sign-in needs a session cookie (HttpOnly, SameSite=Strict, 12 h).

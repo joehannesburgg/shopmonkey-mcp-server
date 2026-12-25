@@ -2,6 +2,7 @@
 // own key) with the shop's rules and a small set of composite tools that call the
 // Shopmonkey tool handlers in-process. Anything that changes Shopmonkey waits for
 // the advisor to approve it in the page.
+import { ADVISOR_RULES, advisorOn, advisorTool, askedAdvisor, postClaude, saidAfterAdvice } from './advisor.js';
 import { runTool } from '../registry.js';
 import { decodeVin } from '../tools/vin.js';
 
@@ -621,18 +622,12 @@ export async function inScope(message: string, lastAssistant?: string): Promise<
 }
 
 /* ---------------- the loop ---------------- */
-const API = 'https://api.anthropic.com/v1/messages';
 const MAX_ROUNDS = 24;
 
 export function apiConfigured(): boolean { return Boolean(process.env.ANTHROPIC_API_KEY); }
 
 async function callClaude(body: Row, signal?: AbortSignal): Promise<Row> {
-  const res = await fetch(API, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', 'x-api-key': String(process.env.ANTHROPIC_API_KEY), 'anthropic-version': '2023-06-01' },
-    body: JSON.stringify(body),
-    signal,
-  });
+  const res = await postClaude(body, signal);
   const data = (await res.json().catch(() => ({}))) as Row;
   if (!res.ok) {
     const msg = String(((data.error ?? {}) as Row).message ?? `HTTP ${res.status}`);
@@ -645,6 +640,7 @@ async function callClaude(body: Row, signal?: AbortSignal): Promise<Row> {
 
 export function toolDefinitions(): Row[] {
   const defs: Row[] = TOOLS.map(({ name, description, input_schema }) => ({ name, description, input_schema }));
+  defs.push(...advisorTool());
   defs.push({
     type: 'web_search_20250305', name: 'web_search', max_uses: 3,
     user_location: { type: 'approximate', city: 'Vancouver', region: 'British Columbia', country: 'CA', timezone: 'America/Vancouver' },
@@ -666,7 +662,7 @@ export async function runTurn(conv: Conversation, text: string, emit: Emit, appr
   const mem = conv.memory;
   const memory = { customers: Object.values(mem.customers).slice(-8), vehicles: Object.values(mem.vehicles).slice(-8), estimatesSavedInThisChat: mem.estimates };
   const system = [
-    { type: 'text', text: RULES, cache_control: { type: 'ephemeral' } },
+    { type: 'text', text: advisorOn() ? RULES + ADVISOR_RULES : RULES, cache_control: { type: 'ephemeral' } },
     { type: 'text', text: `Today is ${new Date().toLocaleDateString('en-CA', { timeZone: 'America/Vancouver' })}.\nIDs found earlier in this conversation (use them, don't look them up again):\n${JSON.stringify(memory)}` },
   ];
   // Merge consecutive same-role turns (e.g. after a failed reply) so roles alternate.
@@ -705,7 +701,8 @@ export async function runTurn(conv: Conversation, text: string, emit: Emit, appr
     modelMs += Date.now() - t0;
     const content = (resp.content ?? []) as Row[];
     messages.push({ role: 'assistant', content });
-    const said = content.filter((b) => b.type === 'text').map((b) => String(b.text ?? '')).join('').trim();
+    const said = saidAfterAdvice(content);
+    if (askedAdvisor(content)) emit('activity', { id: ++actSeq, label: 'Getting a second opinion', state: 'ok' });
     for (const b of content) {
       if (b.type === 'server_tool_use' && b.name === 'web_search') emit('activity', { id: ++actSeq, label: `Searching the web: ${String((b.input as Row)?.query ?? '').slice(0, 80)}`, state: 'ok' });
       if (b.type === 'text') for (const ci of ((b.citations ?? []) as Row[])) if (typeof ci.url === 'string' && /^https?:\/\//.test(ci.url)) sources.set(ci.url, String(ci.title ?? ci.url));
