@@ -650,13 +650,16 @@ async function callClaude(body: Row, signal?: AbortSignal): Promise<Row> {
   return data;
 }
 
+/** The tools and shop rules never change, and estimates come in bursts through the day, so Claude keeps them for an hour. */
+const KEEP = { type: 'ephemeral', ttl: '1h' };
+
 export function toolDefinitions(): Row[] {
   const defs: Row[] = TOOLS.map(({ name, description, input_schema }) => ({ name, description, input_schema }));
   defs.push({
     type: 'web_search_20250305', name: 'web_search', max_uses: 3,
     user_location: { type: 'approximate', city: 'Vancouver', region: 'British Columbia', country: 'CA', timezone: 'America/Vancouver' },
   });
-  defs[defs.length - 1].cache_control = { type: 'ephemeral' };
+  defs[defs.length - 1].cache_control = KEEP;
   return defs;
 }
 
@@ -667,13 +670,14 @@ export async function runTurn(conv: Conversation, text: string, emit: Emit, appr
   const scope = inScope(text, lastAssistant);
   const savedTurns = conv.turns.slice();
   const started = Date.now(); let modelMs = 0, toolMs = 0, rounds = 0;
+  const tokens = { new: 0, stored: 0, cached: 0, out: 0 };
   conv.turns.push({ role: 'user', content: text });
   conv.turns = conv.turns.slice(-16);
   while (conv.turns[0]?.role === 'assistant') conv.turns.shift();
   const mem = conv.memory;
   const memory = { customers: Object.values(mem.customers).slice(-8), vehicles: Object.values(mem.vehicles).slice(-8), estimatesSavedInThisChat: mem.estimates };
   const system = [
-    { type: 'text', text: RULES, cache_control: { type: 'ephemeral' } },
+    { type: 'text', text: RULES, cache_control: KEEP },
     { type: 'text', text: `Today is ${new Date().toLocaleDateString('en-CA', { timeZone: 'America/Vancouver' })}.\nIDs found earlier in this conversation (use them, don't look them up again):\n${JSON.stringify(memory)}` },
   ];
   // Merge consecutive same-role turns (e.g. after a failed reply) so roles alternate.
@@ -710,6 +714,9 @@ export async function runTurn(conv: Conversation, text: string, emit: Emit, appr
       try { resp = await first; } finally { signal?.removeEventListener('abort', onAbort); }
     } else resp = await callClaude(body, signal);
     modelMs += Date.now() - t0;
+    const u = (resp.usage ?? {}) as Row;
+    tokens.new += Number(u.input_tokens ?? 0); tokens.stored += Number(u.cache_creation_input_tokens ?? 0);
+    tokens.cached += Number(u.cache_read_input_tokens ?? 0); tokens.out += Number(u.output_tokens ?? 0);
     const content = (resp.content ?? []) as Row[];
     messages.push({ role: 'assistant', content });
     const said = content.filter((b) => b.type === 'text').map((b) => String(b.text ?? '')).join('').trim();
@@ -745,7 +752,7 @@ export async function runTurn(conv: Conversation, text: string, emit: Emit, appr
     break;
   }
   if (!finalText) finalText = 'I ran out of steps on that one. Tell me to continue.';
-  process.stdout.write(`estimate-turn ${JSON.stringify({ secs: (Date.now() - started) / 1000, rounds, modelSecs: modelMs / 1000, toolSecs: toolMs / 1000 })}\n`);
+  process.stdout.write(`estimate-turn ${JSON.stringify({ secs: (Date.now() - started) / 1000, rounds, modelSecs: modelMs / 1000, toolSecs: toolMs / 1000, tokens })}\n`);
   conv.turns.push({ role: 'assistant', content: finalText });
   conv.updated = Date.now();
   emit('reply', { text: finalText, sources: [...sources].slice(0, 6).map(([url, title]) => ({ url, title })) });
